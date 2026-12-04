@@ -1,0 +1,182 @@
+<!doctype html><html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.50.0/dist/umd/supabase.min.js"></script>
+<script src="config.js"></script><script src="assets/app.js"></script>
+<title>หลังบ้าน | Used PC Store</title></head><body>
+<main>
+  <section id="login" class="hidden">
+    <h1>เข้าสู่ระบบหลังบ้าน</h1>
+    <div id="loginMsg"></div>
+    <form id="loginForm" class="form">
+      <label>อีเมล<input type="email" name="email" required></label>
+      <label>รหัสผ่าน<input type="password" name="password" required></label>
+      <button>เข้าสู่ระบบ</button>
+    </form>
+  </section>
+
+  <section id="panel" class="hidden">
+    <div class="tabs">
+      <button data-tab="pcs" class="on">เครื่องทั้งหมด</button>
+      <button data-tab="res">ใบจอง</button>
+      <button id="logout" class="link">ออกจากระบบ</button>
+    </div>
+
+    <div id="tab-pcs">
+      <p><button id="addBtn">+ เพิ่มเครื่อง</button></p>
+      <div id="editor" class="hidden">
+        <h2></h2><div id="editMsg"></div>
+        <form id="pcForm" class="form">
+          <label>ชื่อเครื่อง (เช่น AATRL-0012)<input name="pc_name" required maxlength="100"></label>
+          <label>รายละเอียด / สเปก<textarea name="pc_desc" rows="6"></textarea></label>
+          <label>ราคา (บาท)<input type="number" step="0.01" min="0" name="pc_price" required></label>
+          <div id="curImages"></div>
+          <label>เพิ่มรูปภาพ (เลือกได้หลายไฟล์)<input type="file" id="files" accept="image/*" multiple></label>
+          <div><button id="saveBtn">บันทึก</button> <button type="button" id="cancelBtn" class="ghost">ยกเลิก</button></div>
+        </form>
+      </div>
+      <div id="pcList"></div>
+    </div>
+    <div id="tab-res" class="hidden"></div>
+  </section>
+</main>
+
+<script>
+layout(true);
+const $ = s => document.querySelector(s);
+let editing = null;
+
+/* ── เข้าสู่ระบบ ── */
+async function start() {
+  const { data: { session } } = await db.auth.getSession();
+  let isAdmin = false;
+  if (session) { const { data } = await db.rpc('is_admin'); isAdmin = data === true; }
+  if (session && !isAdmin) { await db.auth.signOut(); $('#loginMsg').innerHTML = '<div class="alert">บัญชีนี้ไม่มีสิทธิ์แอดมิน</div>'; }
+  $('#login').classList.toggle('hidden', isAdmin);
+  $('#panel').classList.toggle('hidden', !isAdmin);
+  if (isAdmin) { loadPcs(); loadReservations(); }
+}
+$('#loginForm').onsubmit = async e => {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  const { error } = await db.auth.signInWithPassword(f);
+  if (error) { $('#loginMsg').innerHTML = '<div class="alert">อีเมลหรือรหัสผ่านไม่ถูกต้อง</div>'; return; }
+  start();
+};
+$('#logout').onclick = async () => { await db.auth.signOut(); location.reload(); };
+
+/* ── แท็บ ── */
+document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {
+  document.querySelectorAll('[data-tab]').forEach(x => x.classList.toggle('on', x === b));
+  $('#tab-pcs').classList.toggle('hidden', b.dataset.tab !== 'pcs');
+  $('#tab-res').classList.toggle('hidden', b.dataset.tab !== 'res');
+});
+
+/* ── รายการเครื่อง ── */
+let pcData = [];
+async function loadPcs() {
+  try {
+    pcData = await ok(db.from('pc_items').select('*, pc_images(id, filename, sort_order)').order('id', { ascending: false }));
+  } catch (err) { $('#pcList').innerHTML = '<div class="alert">' + esc(err.message) + '</div>'; return; }
+  $('#pcList').innerHTML = '<table><tr><th>รูป</th><th>ชื่อเครื่อง</th><th>ราคา</th><th>สถานะ</th><th></th></tr>' +
+    pcData.map(p => {
+      const cover = p.pc_images.sort(byOrder)[0];
+      return '<tr><td>' + (cover ? '<img class="thumb" src="' + esc(imgUrl(cover.filename)) + '">' : '') + '</td><td>' + esc(p.name) +
+        '</td><td>' + baht(p.price) + '</td><td>' + STATUS[p.status] + '</td><td><button class="link" style="color:inherit" data-edit="' + p.id + '">แก้ไข</button>' +
+        (p.status === 'available' ? ' <button class="link" data-del="' + p.id + '">ลบ</button>' : '') + '</td></tr>';
+    }).join('') + '</table>';
+}
+
+$('#pcList').addEventListener('click', async e => {
+  if (e.target.dataset.edit) openEditor(pcData.find(p => p.id == e.target.dataset.edit));
+  if (e.target.dataset.del && confirm('ลบเครื่องนี้?')) {
+    const p = pcData.find(x => x.id == e.target.dataset.del);
+    const { error } = await db.from('pc_items').delete().eq('id', p.id);
+    if (error) { alert('ลบไม่ได้ (อาจเคยมีใบจองอ้างอิงอยู่)'); return; }
+    await db.storage.from(CONFIG.BUCKET).remove(p.pc_images.map(i => i.filename));
+    loadPcs();
+  }
+});
+
+/* ── ฟอร์มเพิ่ม/แก้ไข ── */
+function openEditor(p = null) {
+  editing = p;
+  const f = $('#pcForm').elements;
+  $('#editor h2').textContent = p ? 'แก้ไขเครื่อง' : 'เพิ่มเครื่อง';
+  f.pc_name.value = p?.name ?? ''; f.pc_desc.value = p?.description ?? ''; f.pc_price.value = p?.price ?? '';
+  $('#files').value = ''; $('#editMsg').innerHTML = '';
+  $('#curImages').innerHTML = p?.pc_images.length
+    ? 'รูปปัจจุบัน (รูปแรกคือรูปปก — ติ๊กเพื่อลบ)<div class="gallery">' +
+      p.pc_images.sort(byOrder).map(i => '<label><img src="' + esc(imgUrl(i.filename)) + '"><span><input type="checkbox" name="rm" value="' + i.id + '"> ลบ</span></label>').join('') + '</div>' : '';
+  $('#editor').classList.remove('hidden');
+  $('#editor').scrollIntoView();
+}
+$('#addBtn').onclick = () => openEditor();
+$('#cancelBtn').onclick = () => $('#editor').classList.add('hidden');
+
+/* ย่อรูปก่อนอัปโหลด (ด้านยาวสุด 1600px, JPEG) ช่วยให้บันทึกเร็ว */
+$('#files').onchange = async function () {
+  $('#saveBtn').disabled = true;
+  const out = new DataTransfer();
+  for (const file of this.files) {
+    const bmp = await createImageBitmap(file), k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    const c = Object.assign(document.createElement('canvas'), { width: Math.round(bmp.width * k), height: Math.round(bmp.height * k) });
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+    out.items.add(new File([blob], 'p.jpg', { type: 'image/jpeg' }));
+  }
+  this.files = out.files;
+  $('#saveBtn').disabled = false;
+};
+
+$('#pcForm').onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target.elements, btn = $('#saveBtn');
+  btn.disabled = true; btn.textContent = 'กำลังบันทึก...';
+  try {
+    const row = { name: f.pc_name.value.trim(), description: f.pc_desc.value, price: +f.pc_price.value };
+    let id = editing?.id;
+    if (id) await ok(db.from('pc_items').update(row).eq('id', id));
+    else id = (await ok(db.from('pc_items').insert(row).select('id').single())).id;
+
+    const names = [];                                                    // อัปโหลดรูปใหม่
+    for (const file of $('#files').files) {
+      const name = crypto.randomUUID().replaceAll('-', '').slice(0, 16) + '.jpg';
+      await ok(db.storage.from(CONFIG.BUCKET).upload(name, file, { contentType: 'image/jpeg' }));
+      names.push(name);
+    }
+    if (names.length) await ok(db.from('pc_images').insert(names.map(filename => ({ pc_id: id, filename }))));
+
+    const rm = [...document.querySelectorAll('[name=rm]:checked')].map(c => c.value);   // ลบรูปที่ติ๊ก
+    if (rm.length) {
+      const gone = await ok(db.from('pc_images').delete().in('id', rm).select('filename'));
+      await db.storage.from(CONFIG.BUCKET).remove(gone.map(r => r.filename));
+    }
+    $('#editor').classList.add('hidden');
+    loadPcs();
+  } catch (err) {
+    $('#editMsg').innerHTML = '<div class="alert">' + esc(err.message) + '</div>';
+  }
+  btn.disabled = false; btn.textContent = 'บันทึก';
+};
+
+/* ── ใบจอง ── */
+async function loadReservations() {
+  let rows;
+  try { rows = await ok(db.from('reservations').select('*, reservation_items(pc_items(name))').order('id', { ascending: false })); }
+  catch (err) { $('#tab-res').innerHTML = '<div class="alert">' + esc(err.message) + '</div>'; return; }
+  $('#tab-res').innerHTML = '<table><tr><th>รหัส</th><th>ผู้จอง</th><th>เครื่อง</th><th>หมดอายุ</th><th>สถานะ</th><th></th></tr>' +
+    rows.map(r => '<tr><td><a href="slip.html?code=' + encodeURIComponent(r.code) + '" target="_blank">' + esc(r.code) + '</a></td><td>' +
+      esc(r.first_name + ' ' + r.last_name) + ' (' + esc(r.department) + ')</td><td>' +
+      esc(r.reservation_items.map(i => i.pc_items.name).join(', ')) + '</td><td>' + when(r.expires_at) + '</td><td>' + RES_STATUS[r.status] + '</td><td>' +
+      (r.status === 'active' ? '<button data-act="complete" data-id="' + r.id + '">รับของ/ชำระแล้ว</button> <button class="link" data-act="cancel" data-id="' + r.id + '">ยกเลิก</button>' : '') +
+      '</td></tr>').join('') + '</table>';
+}
+$('#tab-res').addEventListener('click', async e => {
+  if (!e.target.dataset.act) return;
+  const { error } = await db.rpc('close_reservation', { p_id: +e.target.dataset.id, p_action: e.target.dataset.act });
+  if (error) alert(error.message);
+  loadReservations(); loadPcs();
+});
+
+start();
+</script></body></html>

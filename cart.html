@@ -1,0 +1,52 @@
+<!doctype html><html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.50.0/dist/umd/supabase.min.js"></script>
+<script src="config.js"></script><script src="assets/app.js"></script>
+<title>ตะกร้า | Used PC Store</title></head><body>
+<main><h1>ตะกร้าสินค้า</h1><div id="cart"></div></main>
+<script>
+layout();
+const box = document.getElementById('cart');
+
+async function load(saved = {}, message = '') {
+  const ids = Cart.ids();
+  if (!ids.length) { box.innerHTML = '<p>ตะกร้าว่าง <a href="index.html">เลือกสินค้า</a></p>'; return; }
+
+  try { await db.rpc('release_expired'); } catch {}
+  const { data } = await db.from('pc_items').select('id, name, description, price').in('id', ids).eq('status', 'available');
+  const items = data || [];
+  Cart.save(items.map(p => p.id));                          // เอาเครื่องที่ไม่ว่างแล้วออกจากตะกร้า
+  if (!items.length) { box.innerHTML = '<p>เครื่องในตะกร้าถูกจองไปแล้ว <a href="index.html">เลือกสินค้าใหม่</a></p>'; return; }
+
+  const total = items.reduce((s, p) => s + Number(p.price), 0);
+  box.innerHTML = (message ? '<div class="alert">' + esc(message) + '</div>' : '') +
+    '<table><tr><th>เครื่อง</th><th>ราคา</th><th></th></tr>' +
+    items.map(p => '<tr><td><b>' + esc(p.name) + '</b><br><small>' + esc((p.description || '').slice(0, 90)) + '</small></td><td>' + baht(p.price) +
+      '</td><td><button class="link" data-remove="' + p.id + '">เอาออก</button></td></tr>').join('') +
+    '<tr><td><b>รวม</b></td><td colspan="2"><b>' + baht(total) + '</b></td></tr></table>' +
+    '<h2>ข้อมูลผู้จอง</h2>' +
+    '<form id="form" class="form"><label>ชื่อ<input name="first" required maxlength="100"></label>' +
+    '<label>นามสกุล<input name="last" required maxlength="100"></label>' +
+    '<label>แผนก<input name="dept" required maxlength="100"></label>' +
+    '<p class="note">หลังกดยืนยัน ระบบจะออกใบจอง กรุณามารับของและชำระเงินที่ <b>' + esc(CONFIG.PICKUP_PLACE) +
+    '</b> ภายใน <b>' + CONFIG.HOLD_DAYS + ' วัน</b> มิฉะนั้นสิทธิ์การจองจะหลุด</p><button>ยืนยันการจอง</button></form>';
+
+  const form = document.getElementById('form');
+  for (const k in saved) form.elements[k].value = saved[k];  // คืนค่าที่กรอกไว้
+  form.onsubmit = submit;
+}
+
+async function submit(e) {
+  e.preventDefault();
+  const form = e.target, f = Object.fromEntries(new FormData(form));
+  form.querySelector('button').disabled = true;
+  const { data: code, error } = await db.rpc('create_reservation',
+    { p_first: f.first, p_last: f.last, p_dept: f.dept, p_pc_ids: Cart.ids() });
+  if (error) { load(f, error.message); return; }
+  Cart.clear();
+  location.href = 'slip.html?code=' + encodeURIComponent(code);
+}
+
+box.addEventListener('click', e => { if (e.target.dataset.remove) { Cart.remove(+e.target.dataset.remove); load(); } });
+load();
+</script></body></html>

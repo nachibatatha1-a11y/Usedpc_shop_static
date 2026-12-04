@@ -1,0 +1,76 @@
+<!doctype html><html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.50.0/dist/umd/supabase.min.js"></script>
+<script src="config.js"></script><script src="assets/app.js"></script>
+<title>สินค้า | Used PC Store</title></head><body>
+<main>
+  <h1>คอมพิวเตอร์มือสอง</h1>
+  <p class="sub">เลือกเครื่องที่ต้องการแล้วจองผ่านตะกร้า (ไม่ต้องชำระเงินออนไลน์)</p>
+  <div class="grid" id="grid"><p>กำลังโหลด...</p></div>
+</main>
+
+<div id="lightbox">
+  <button class="close" aria-label="ปิด">&times;</button>
+  <button class="prev" aria-label="ก่อนหน้า">&#8249;</button>
+  <img src="" alt="">
+  <button class="next" aria-label="ถัดไป">&#8250;</button>
+</div>
+
+<script>
+layout();
+const grid = document.getElementById('grid');
+let pcs = [];
+
+async function load() {
+  try { await db.rpc('release_expired'); } catch {}          // คืนสถานะใบจองที่หมดอายุ
+  const { data, error } = await db.from('pc_items')
+    .select('*, pc_images(id, filename, sort_order)')
+    .neq('status', 'sold').order('status').order('id', { ascending: false });
+  if (error) { grid.innerHTML = '<div class="alert">โหลดข้อมูลไม่สำเร็จ: ' + esc(error.message) + '</div>'; return; }
+  pcs = data.map(p => ({ ...p, pics: p.pc_images.sort(byOrder).map(i => imgUrl(i.filename)) }));
+  render();
+}
+
+function render() {
+  grid.innerHTML = pcs.length ? pcs.map(card).join('') : '<p>ยังไม่มีสินค้า</p>';
+}
+
+function card(p) {
+  const reserved = p.status === 'reserved';
+  const button = reserved ? '<button disabled>จองแล้ว</button>'
+    : Cart.has(p.id) ? '<a class="btn ghost" href="cart.html">อยู่ในตะกร้า</a>'
+    : '<button data-add="' + p.id + '">ใส่ตะกร้า</button>';
+  const main   = p.pics[0] ? '<img id="main-' + p.id + '" src="' + esc(p.pics[0]) + '" alt="" data-open="' + p.id + '">' : '';
+  const thumbs = p.pics.length > 1
+    ? '<div class="thumbs">' + p.pics.map(u => '<img src="' + esc(u) + '" alt="" data-thumb="' + p.id + '">').join('') + '</div>' : '';
+  return '<article class="card"><div class="img">' + main + (reserved ? '<span class="badge">จองแล้ว</span>' : '') + '</div>' + thumbs +
+    '<div class="body"><h3>' + esc(p.name) + '</h3><p class="desc">' + esc(p.description).replace(/\n/g, '<br>') + '</p>' +
+    '<div class="price">' + baht(p.price) + '</div>' + button + '</div></article>';
+}
+
+/* คลิก: ใส่ตะกร้า / สลับรูปย่อ / เปิดรูปเต็ม */
+document.addEventListener('click', e => {
+  const t = e.target;
+  if (t.dataset.add)        { Cart.add(+t.dataset.add); render(); }
+  else if (t.dataset.thumb) { document.getElementById('main-' + t.dataset.thumb).src = t.src; }
+  else if (t.dataset.open)  { list = pcs.find(p => p.id == t.dataset.open).pics; show(Math.max(0, list.indexOf(t.src))); }
+});
+
+/* ดูรูปเต็มขนาด */
+const box = document.getElementById('lightbox'), pic = box.querySelector('img');
+let list = [], pos = 0;
+function show(i) { pos = (i + list.length) % list.length; pic.src = list[pos]; box.classList.add('open'); box.classList.toggle('single', list.length < 2); }
+function hide() { box.classList.remove('open'); }
+box.querySelector('.prev').onclick  = e => { e.stopPropagation(); show(pos - 1); };
+box.querySelector('.next').onclick  = e => { e.stopPropagation(); show(pos + 1); };
+box.querySelector('.close').onclick = hide;
+box.addEventListener('click', e => { if (e.target === box) hide(); });
+document.addEventListener('keydown', e => {
+  if (!box.classList.contains('open')) return;
+  if (e.key === 'Escape') hide();
+  if (e.key === 'ArrowLeft') show(pos - 1);
+  if (e.key === 'ArrowRight') show(pos + 1);
+});
+
+load();
+</script></body></html>

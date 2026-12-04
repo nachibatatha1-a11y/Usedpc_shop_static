@@ -1,0 +1,31 @@
+<!doctype html><html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="assets/style.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.50.0/dist/umd/supabase.min.js"></script>
+<script src="config.js"></script><script src="assets/app.js"></script>
+<title>ใบจอง | Used PC Store</title></head><body>
+<main><div id="slip"><p>กำลังโหลด...</p></div></main>
+<script>
+layout();
+const code = new URLSearchParams(location.search).get('code') || '';
+
+(async () => {
+  const el = document.getElementById('slip');
+  const { data: r, error } = await db.rpc('get_reservation', { p_code: code });
+  if (error || !r) { el.innerHTML = '<div class="alert">ไม่พบใบจอง</div>'; return; }
+
+  const name  = r.first_name + ' ' + r.last_name;
+  const total = r.items.reduce((s, p) => s + Number(p.price), 0);
+  el.className = 'slip';
+  el.innerHTML = '<h2>ใบจองคอมพิวเตอร์มือสอง</h2><div class="code">' + esc(r.code) + '</div>' +
+    '<p><b>ผู้จอง:</b> ' + esc(name) + ' &nbsp; <b>แผนก:</b> ' + esc(r.department) + '</p>' +
+    '<p><b>วันที่จอง:</b> ' + when(r.created_at) + ' &nbsp; <b>หมดอายุ:</b> ' + when(r.expires_at) +
+    ' &nbsp; <b>สถานะ:</b> ' + RES_STATUS[r.status] + '</p>' +
+    '<table><tr><th>#</th><th>รายการ</th><th>ราคา</th></tr>' +
+    r.items.map((p, i) => '<tr><td>' + (i + 1) + '</td><td>รหัส ' + esc(r.code) + ' ของ ' + esc(name) +
+      ' จอง PC: <b>' + esc(p.name) + '</b></td><td>' + baht(p.price) + '</td></tr>').join('') +
+    '<tr><td colspan="2"><b>รวม</b></td><td><b>' + baht(total) + '</b></td></tr></table>' +
+    '<div class="alert">กรุณามารับของและชำระเงินที่ <b>' + esc(CONFIG.PICKUP_PLACE) + '</b> ภายใน ' + CONFIG.HOLD_DAYS +
+    ' วัน (ภายใน ' + when(r.expires_at) + ') หากเกินกำหนด ระบบจะยกเลิกการจองและเครื่องจะกลับมาเปิดขาย</div>' +
+    '<button onclick="print()" class="noprint">พิมพ์ใบจอง</button>';
+})();
+</script></body></html>
